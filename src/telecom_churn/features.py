@@ -11,6 +11,24 @@ from telecom_churn.config import AppConfig
 from telecom_churn.exception import DataValidationError
 from telecom_churn.schema import CustomerFeatures
 
+CATEGORICAL_FEATURES = (
+    "gender",
+    "Partner",
+    "Dependents",
+    "PhoneService",
+    "MultipleLines",
+    "InternetService",
+    "OnlineSecurity",
+    "OnlineBackup",
+    "DeviceProtection",
+    "TechSupport",
+    "StreamingTV",
+    "StreamingMovies",
+    "Contract",
+    "PaperlessBilling",
+    "PaymentMethod",
+)
+
 
 def split_features_target(
     dataframe: pd.DataFrame,
@@ -142,6 +160,20 @@ def add_service_count_features(features: pd.DataFrame) -> pd.DataFrame:
     transformed["active_service_count"] = (
         active_service_flags.sum(axis=1).astype("float64").where(all_complete)
     )
+    return transformed
+
+
+def prepare_catboost_features(features: pd.DataFrame) -> pd.DataFrame:
+    """Preserve categorical columns as strings for CatBoost's native handling."""
+    transformed = features.copy()
+    for column in CATEGORICAL_FEATURES:
+        if column not in transformed.columns:
+            raise DataValidationError(
+                f"Cannot prepare CatBoost features; column {column!r} is missing."
+            )
+        transformed[column] = (
+            transformed[column].astype("string").fillna("__missing__").astype(str)
+        )
     return transformed
 
 

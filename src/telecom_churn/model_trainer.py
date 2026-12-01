@@ -18,12 +18,16 @@ from sklearn.model_selection import (
 )
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer
+from xgboost import XGBClassifier
 
 from telecom_churn.config import AppConfig
+from telecom_churn.estimators import CatBoostClassifierAdapter
 from telecom_churn.exception import ModelQualityGateError
 from telecom_churn.features import (
+    CATEGORICAL_FEATURES,
     add_service_count_features,
     build_preprocessor,
+    prepare_catboost_features,
     split_features_target,
 )
 from telecom_churn.logger import get_logger
@@ -42,7 +46,7 @@ CV_FOLDS = 5
 
 
 def _build_candidates(config: AppConfig) -> dict[str, Pipeline]:
-    """Build candidate pipelines with shared preprocessing."""
+    """Build candidates with preprocessing appropriate to each estimator."""
     classifiers = {
         "logistic_regression": LogisticRegression(
             max_iter=1000,
@@ -54,14 +58,27 @@ def _build_candidates(config: AppConfig) -> dict[str, Pipeline]:
             min_samples_leaf=3,
             class_weight="balanced",
             random_state=config.random_seed,
-            n_jobs=-1,
+            n_jobs=1,
         ),
         "extra_trees": ExtraTreesClassifier(
             n_estimators=300,
             min_samples_leaf=3,
             class_weight="balanced",
             random_state=config.random_seed,
-            n_jobs=-1,
+            n_jobs=1,
+        ),
+        "xgboost": XGBClassifier(
+            n_estimators=300,
+            max_depth=4,
+            learning_rate=0.05,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            reg_lambda=1.0,
+            eval_metric="logloss",
+            tree_method="hist",
+            random_state=config.random_seed,
+            n_jobs=1,
+            verbosity=0,
         ),
     }
 
@@ -83,6 +100,35 @@ def _build_candidates(config: AppConfig) -> dict[str, Pipeline]:
                 ("classifier", classifier),
             ]
         )
+
+    catboost = CatBoostClassifierAdapter(
+        iterations=300,
+        depth=6,
+        learning_rate=0.05,
+        loss_function="Logloss",
+        auto_class_weights="Balanced",
+        cat_features=CATEGORICAL_FEATURES,
+        random_seed=config.random_seed,
+        thread_count=1,
+        allow_writing_files=False,
+        verbose=False,
+    )
+    candidates["catboost"] = Pipeline(
+        steps=[
+            ("catboost_features", FunctionTransformer(prepare_catboost_features)),
+            ("classifier", catboost),
+        ]
+    )
+    candidates["catboost_with_service_counts"] = Pipeline(
+        steps=[
+            (
+                "feature_engineering",
+                FunctionTransformer(add_service_count_features, validate=False),
+            ),
+            ("catboost_features", FunctionTransformer(prepare_catboost_features)),
+            ("classifier", catboost),
+        ]
+    )
     return candidates
 
 
@@ -300,7 +346,7 @@ def _save_model_bundle(
         model_path=model_path,
         metadata={
             "model_name": model_name,
-            "model_version": "0.3.0",
+            "model_version": "0.4.0",
             "target_column": config.data.target_column,
             "threshold": float(results["threshold_selection"]["threshold"]),
             "calibration_method": config.training.calibration_method,

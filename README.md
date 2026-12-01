@@ -1,24 +1,25 @@
 # Telecom Customer Churn MLOps
 
-A Python project for training and serving a telecom customer churn classifier. It includes a scikit-learn preprocessing/model pipeline, MLflow experiment logging, a FastAPI prediction API, Docker packaging, and a GitHub Actions training smoke check.
+A portfolio MLOps project for training and serving a telecom customer churn classifier. It includes data validation, feature engineering, model comparison and evaluation, MLflow tracking, a FastAPI prediction API, Docker packaging, GitHub Actions CI, and a gated AWS ECS deployment workflow.
 
-> **Status:** Development/learning project. The repository includes a gated AWS deployment workflow, but AWS infrastructure and deployment settings are not provisioned here, and no trained model is committed. See [Current scope and production gaps](#current-scope-and-production-gaps).
+> **Status:** Production-oriented learning project, not a live customer service. The deployment workflow is present, but AWS infrastructure and deployment settings are not provisioned here. The trained model is generated locally and is not committed. See [Current scope and production gaps](#current-scope-and-production-gaps).
 
 New to the codebase? Start with the [beginner's step-by-step project guide](PROJECT_BUILD_GUIDE.md).
 
 ## Repository layout
 
 ```text
-configs/dev.yaml             Local development settings
-configs/prod.yaml            Container/inference settings
-data/raw/                    Put the input CSV here (not committed)
-models/                      Locally generated model bundle (not committed)
-src/telecom_churn/           Data checks, features, training, prediction, and API
-scripts/create_ci_dataset.py Synthetic dataset used by CI
-.github/workflows/ci.yml     Lint, syntax, and training smoke check
-.github/workflows/deploy.yml OIDC-based ECR and ECS deployment workflow
-ecs/task-definition.json     Fargate task definition template
+configs/                     Local and container configuration profiles
+data/raw/                    Local training CSV (ignored by Git)
+models/                      Generated model and metadata (ignored by Git)
+src/telecom_churn/           Application, training, features, evaluation, API
+tests/                       Unit and API tests
+scripts/create_ci_dataset.py Synthetic data for CI smoke training
+.github/workflows/ci.yml     Lint, tests, training, and Docker smoke checks
+.github/workflows/deploy.yml Gated OIDC-based ECR and ECS deployment
+ecs/task-definition.json     ECS Fargate task definition template
 Dockerfile                   API container definition
+PROJECT_BUILD_GUIDE.md       Beginner-friendly project walkthrough
 ```
 
 ## Requirements
@@ -29,20 +30,20 @@ Dockerfile                   API container definition
 
 ## Setup
 
-From the repository root, create and activate a virtual environment, then install the project and development dependencies:
+In PowerShell, from the repository root, create and activate the Conda environment, then install the project and development dependencies:
 
 ```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
+conda create -n churn_mlops python=3.11 -y
+conda activate churn_mlops
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
-The `dev` extra installs the runtime dependencies, MLflow, pytest, and Ruff. To install only the API/runtime dependencies, use `python -m pip install -r requirements.txt`. Training and MLflow dependencies are in `requirements-training.txt`.
+The `dev` extra installs the runtime/model backends, MLflow, pytest, and Ruff. The API/runtime dependencies and supported inference model libraries are in `requirements.txt`; `requirements-training.txt` adds MLflow for training and experiment tracking.
 
 ## Prepare data and train
 
-Place a CSV dataset at `data/raw/churn.csv`, or update `data.raw_path` in `configs/dev.yaml`. The target column defaults to `Churn`. Feature columns must match the fields in `src/telecom_churn/schema.py`; an optional customer ID column is removed before training. The input data is checked for required columns, duplicate column names, and missing targets.
+Place the full training CSV at `data/raw/churn.csv`, or change `data.raw_path` in `configs/dev.yaml`. The target column is `Churn`. Input feature names and values must match the contract in `src/telecom_churn/schema.py`. A recognized customer ID column is removed before fitting; IDs are not model features. The loader checks required columns, duplicate column names, and missing target values. Raw data is ignored by Git, so do not expect it to appear in a clone.
 
 Run training from the project root:
 
@@ -51,11 +52,22 @@ $env:TELECOM_CHURN_CONFIG = "configs/dev.yaml"
 python -m telecom_churn.train
 ```
 
-The profile is selected explicitly with `TELECOM_CHURN_CONFIG`; there is no implicit fallback. Set the variable in each PowerShell session where you run training or the local API. In ECS, set it in the task definition to `configs/prod.yaml` (the Docker image also defaults to that profile).
+Configuration is selected explicitly with `TELECOM_CHURN_CONFIG`; there is no implicit development fallback. Set it in each PowerShell session where you run training or the local API. ECS uses `configs/prod.yaml`; the Docker image also defaults to this profile.
 
-Training splits the data into stratified train and holdout sets. It compares logistic regression, random forest, and extra trees using five-fold stratified cross-validation, testing each algorithm with the original features and with derived service-count features. It selects by mean average precision, while preferring the original features when the engineered variant gains less than one standard error across folds. This avoids adding features for a tiny, noisy score change. The selected model is calibrated with the configured method (sigmoid by default) using training-only cross-validation. It then chooses a classification threshold by maximizing F2 on nested out-of-fold predictions from the training partition; the holdout is not used to fit the calibrator or choose the threshold during that run. F2 weights recall more heavily than precision, which is a project assumption and must be replaced with a business-approved cost or capacity policy before real use. Holdout evaluation reports Brier score, log loss, and a reliability table comparing predicted churn probabilities with observed churn rates. Because this public dataset's holdout results have been inspected during project iteration, treat it as a development set; use a fresh, representative evaluation dataset before claiming an independent final performance estimate. Before saving a deployable model artifact, training checks configured minimum CV and holdout PR-AUC and requires a minimum CV PR-AUC improvement over a `DummyClassifier` prior baseline. The initial floors in `configs/dev.yaml` are project learning policies, not business-approved production criteria. Failed candidates are recorded in MLflow without logging a model artifact, and training exits with an error. Passing candidates are saved as a safe sklearn model at `models/churn_model.skops` with JSON metadata at `models/churn_model.json`. The metadata includes the selected threshold, calibration method, and SHA-256 digests for corruption detection. For deployment, set `MODEL_ARTIFACT_SHA256` to the independently recorded artifact digest so the API also checks the expected artifact identity.
+Training follows this sequence:
 
-By default, MLflow uses a local SQLite database (`mlflow.db`) and local artifact storage. Tracking records metrics, dataset metadata, and the model schema; it does not attach raw customer rows as the model's input example. To use a tracking server, set `MLFLOW_TRACKING_URI` before training. For example:
+1. Split the labeled data into stratified training and holdout partitions.
+2. Compare logistic regression, random forest, extra trees, XGBoost, and CatBoost with five-fold stratified cross-validation. Each algorithm is evaluated with the original features and with derived service-count features. CatBoost receives raw categorical columns for native handling; the other candidates use the shared one-hot preprocessing pipeline.
+3. Select by mean average precision. If service counts improve the score by less than one standard error, prefer the original feature set to avoid keeping features for a likely noise-level gain.
+4. Calibrate the selected model using the configured method (`sigmoid` by default) and training-only cross-validation.
+5. Select a decision threshold by maximizing F2 on nested out-of-fold training predictions. F2 weights recall more heavily than precision. This is a project assumption, not a business-approved policy.
+6. Evaluate on the holdout and apply the configured PR-AUC quality gates. If a gate fails, training logs the run but does not save a deployable model.
+
+Holdout reporting includes PR-AUC, ROC-AUC, precision, recall, F1, F2, Brier score, log loss, and a probability reliability table. The holdout has already been inspected during project iteration, so treat it as a development set. Use a fresh representative dataset before claiming an independent final performance estimate. The initial quality-gate floors in `configs/dev.yaml` are learning-project settings, not business-approved release limits.
+
+When training passes the gates, it saves `models/churn_model.skops` and `models/churn_model.json`. The metadata records the model version, selected threshold, calibration method, evaluation results, and SHA-256 digests. Set `MODEL_ARTIFACT_SHA256` from a trusted release record so the API checks the expected artifact identity at startup.
+
+By default, MLflow uses a local SQLite database (`mlflow.db`) and local artifact storage. It records candidate metrics, quality-gate results, calibration/threshold settings, dataset metadata, and the model schema. It does not attach raw customer rows as the saved model's input example. Local MLflow storage is useful for learning; a team needs shared durable storage and access controls. To use a tracking server, set `MLFLOW_TRACKING_URI` before training:
 
 ```powershell
 $env:MLFLOW_TRACKING_URI = "http://localhost:5000"
@@ -140,6 +152,7 @@ Create a GitHub Environment named `production`, and add these environment variab
 | Variable | Purpose |
 | --- | --- |
 | `AWS_REGION` | AWS deployment region; defaults to `ap-southeast-2` |
+| `ECR_REPOSITORY` | Existing ECR repository name; defaults to `telecom-churn-api` |
 | `ECS_CLUSTER_NAME` | Existing ECS cluster name |
 | `ECS_SERVICE_NAME` | Existing ECS service name |
 | `ECS_TASK_EXECUTION_ROLE_ARN` | Task execution role used by Fargate to pull from ECR and write CloudWatch logs |
@@ -154,25 +167,28 @@ The GitHub OIDC role trust policy must restrict the audience to `sts.amazonaws.c
 
 ## Current scope and production gaps
 
-Implemented today:
+Implemented in the repository:
 
-- YAML configuration for local development
-- Basic training-data structure validation and typed prediction input validation
-- Cross-validation model comparison and holdout metrics
-- Local MLflow experiment tracking and local model bundle output
-- FastAPI single-record inference endpoint and basic health/readiness routes
-- Dockerfile and CI training smoke check
+- Explicitly selected YAML profiles with validation
+- Training-data checks, typed API input validation, and ID removal
+- Six-model-variant cross-validation comparison, including a service-count feature experiment and one-standard-error parsimony rule
+- Training-only sigmoid calibration and F2 threshold selection, followed by holdout evaluation and quality gates
+- Local MLflow experiment tracking and safe `skops` model artifacts with metadata and integrity digests
+- FastAPI prediction, liveness, and readiness routes
+- Non-root Docker image, CI checks, and a gated ECR/ECS CD workflow template
 
-Not implemented yet:
+Still needed before a real production service:
 
-- Provisioned AWS infrastructure, GitHub OIDC role, and active deployment variables. The CD workflow and ECS task-definition template are present, but CD remains disabled until AWS resources and GitHub settings are configured.
+- Provisioned AWS resources, an OIDC deployment role, and active deployment variables/secrets
+- A real-data training/release pipeline that publishes an approved immutable model artifact to S3
 - Shared, durable MLflow tracking/artifact storage and governed model registry/approval
 - Governed model approval and automated promotion between environments
 - Business-approved model-quality thresholds and a business-selected classification threshold
+- Subgroup performance review and confidence intervals for evaluation metrics
 - Production monitoring for latency, errors, traffic, data quality, and model performance
-- Authentication/authorization, rate limits, secrets handling, and deployment security controls
+- An explicit API access-control design, rate limits, and deployment security controls
 - Rollback, incident runbooks, and scheduled/event-driven retraining
-- Comprehensive unit, integration, API contract, and container tests
+- Load, security, and broader end-to-end integration tests beyond the current CI smoke checks
 
 These are next steps for a production service; the right choices depend on its availability, latency, privacy, and business requirements.
 

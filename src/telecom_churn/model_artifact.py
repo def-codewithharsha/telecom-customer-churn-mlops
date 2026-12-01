@@ -20,6 +20,14 @@ TRUSTED_SKOPS_TYPES = (
     "sklearn.calibration._SigmoidCalibration",
     "sklearn.model_selection._split.StratifiedKFold",
     "telecom_churn.features.add_service_count_features",
+    "telecom_churn.features.prepare_catboost_features",
+    "telecom_churn.estimators.CatBoostClassifierAdapter",
+    # Third-party estimator types are explicitly reviewed and version-pinned.
+    "catboost.core.CatBoostClassifier",
+    "catboost.core.CatBoost",
+    "catboost._catboost._CatBoost",
+    "xgboost.sklearn.XGBClassifier",
+    "xgboost.core.Booster",
 )
 _HASH_CHUNK_SIZE = 1024 * 1024
 
