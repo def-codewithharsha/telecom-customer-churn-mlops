@@ -1,0 +1,23 @@
+stages:
+  train:
+    cmd: python scripts/run_dvc_training.py
+    deps:
+      - configs/dev.yaml
+      - data/raw/churn.csv
+      - pyproject.toml
+      - requirements.txt
+      - requirements-training.txt
+      - scripts/run_dvc_training.py
+      - src/telecom_churn
+    outs:
+      - models/churn_model.skops
+      - models/churn_model.json
+
+  report:
+    cmd: python scripts/export_dvc_metrics.py
+    deps:
+      - models/churn_model.json
+      - scripts/export_dvc_metrics.py
+    metrics:
+      - reports/churn_metrics.json:
+          cache: false

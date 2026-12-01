@@ -2,7 +2,7 @@
 
 This guide explains the project in plain language, from its purpose and folders to how training, model files, the API, Docker, and GitHub Actions work together. It follows the current repository code.
 
-> **Project status:** The code trains and serves a churn model locally and has CI plus an AWS deployment workflow template. A local Prometheus/Grafana stack now monitors API traffic and aggregate predictions. AWS infrastructure is not provisioned by this repository. Slack notifications and automated data-drift monitoring are not implemented. Treat those as future production work, not as features this code already provides.
+> **Project status:** The code trains and serves a churn model locally, uses DVC for local data/model pipeline versioning, and has CI plus an AWS deployment workflow template. A local Prometheus/Grafana stack monitors API traffic and aggregate predictions. A shared DVC S3 remote and AWS infrastructure are not configured. Slack notifications and automated data-drift monitoring are not implemented.
 
 ## 1. What the project does
 
@@ -60,17 +60,23 @@ telecom-customer-churn-mlops/
 │   ├── dev.yaml
 │   └── prod.yaml
 ├── data/
-│   ├── raw/                 Local source CSV; ignored by Git
+│   ├── raw/                 CSV ignored by Git; DVC pointer is committed
 │   ├── interim/             Reserved for intermediate data
 │   └── processed/           Reserved for prepared data
 ├── ecs/
 │   └── task-definition.json ECS Fargate task template
-├── models/                  Generated model files; ignored by Git
+├── models/                  Generated model files stored in DVC cache
+├── dvc.yaml                 DVC training and metrics pipeline
+├── dvc.lock                 DVC record of input/output hashes after dvc repro
+├── .dvc/                    DVC project config; local cache is ignored
+├── reports/churn_metrics.json DVC-comparable aggregate model metrics
 ├── observability/
 │   ├── prometheus/          Scrape configuration and starter alert rules
 │   └── grafana/             Provisioned datasource and dashboard
 ├── scripts/
-│   └── create_ci_dataset.py Synthetic data for CI only
+│   ├── create_ci_dataset.py Synthetic data for CI only
+│   ├── run_dvc_training.py  DVC entry point selecting the dev config
+│   └── export_dvc_metrics.py Compact DVC metrics summary
 ├── src/telecom_churn/
 │   ├── api.py
 │   ├── config.py
@@ -129,10 +135,19 @@ The editable install command (`python -m pip install -e ".[dev]"`) installs the 
 - `requirements.txt`: application/runtime packages plus CatBoost and XGBoost. The serving container needs the model library used by the model selected during training.
 - `requirements-training.txt`: includes runtime requirements and adds the pinned MLflow dependency.
 - `requirements-dev.txt`: includes training requirements and development tools such as pytest and Ruff.
+- The `dev` optional dependency group also installs pinned DVC with its S3 backend. DVC is kept out of the serving image and CI's test-only dependency list.
 
 Pinning versions makes developer, CI, and container environments more reproducible. Updating a pin should be deliberate because models can depend on library serialization formats.
 
-## 5. Configuration: `configs/` and `config.py`
+## 5. DVC data and pipeline versioning
+
+`dvc add data/raw/churn.csv` stores the data content in `.dvc/cache` and creates `data/raw/churn.csv.dvc`, a small pointer file that belongs in Git. Git does not receive the CSV itself. The first pointer is already present in this workspace. Updating the dataset means running `dvc add` again and committing the new pointer.
+
+`dvc.yaml` defines a `train` stage and a `report` stage. The training stage depends on the CSV pointer's content, development config, requirements, and source code. It stores the model file and JSON metadata in DVC cache. The report stage extracts selected numeric scores into `reports/churn_metrics.json`, a small metrics file that Git stores and `dvc metrics show` can display. `dvc.lock` records the hashes of the inputs and outputs for a run.
+
+Useful commands are `dvc repro` to run only stages affected by changes, `dvc status` to inspect changes, `dvc metrics show` to display saved scores, and `dvc dag` to draw the stage order. DVC's cache is local right now. A fresh clone cannot download the CSV or model outputs until a shared remote is configured. S3 remote setup requires a real bucket and AWS credentials; use [DVC's S3 remote guide](https://dvc.org/doc/user-guide/data-management/remote-storage/amazon-s3), and keep credentials out of Git.
+
+## 6. Configuration: `configs/` and `config.py`
 
 ### `configs/dev.yaml` and `configs/prod.yaml`
 
@@ -179,7 +194,7 @@ This module converts untrusted YAML into validated Python configuration objects.
 - `_require_metric()` checks a quality-gate value is a finite number from 0 to 1.
 - `_resolve_path()` turns a relative path into a project-root-based path while preserving absolute paths.
 
-## 6. Logging and error handling
+## 7. Logging and error handling
 
 ### `src/telecom_churn/logger.py`
 
@@ -217,7 +232,7 @@ This file defines names for expected project failures. The classes have no custo
 
 These errors are defined here so modules can communicate problems clearly without importing each other in a circle.
 
-## 7. Starting the training workflow
+## 8. Starting the training workflow
 
 ### `src/telecom_churn/train.py`
 
@@ -240,7 +255,7 @@ This module reads the configured CSV and checks its basic structure before train
 
 This is structural validation, not full statistical data-quality monitoring. The feature module also checks values and types.
 
-## 8. Input schema and feature preparation
+## 9. Input schema and feature preparation
 
 ### `src/telecom_churn/schema.py`
 
@@ -268,7 +283,7 @@ This module separates the target, validates feature values, creates optional eng
 
 Preprocessing lives inside each candidate's scikit-learn `Pipeline`. During CV, each fold learns its own imputers/encoders from that fold's training data. That reduces information leakage and makes the same transformations run when serving predictions.
 
-## 9. Candidate models and model training
+## 10. Candidate models and model training
 
 ### `src/telecom_churn/estimators.py`
 
@@ -312,7 +327,7 @@ This module contains the metric calculations and release-gate logic.
 
 Average precision and ROC-AUC assess ranking across thresholds. Precision, recall, F1/F-beta, and the confusion matrix depend on the chosen threshold. Brier score and log loss assess probability quality.
 
-## 10. MLflow tracking and saved model files
+## 11. MLflow tracking and saved model files
 
 ### `src/telecom_churn/mlflow_tracking.py`
 
@@ -343,7 +358,7 @@ This module writes and loads the model file while checking metadata and integrit
 
 The digest detects unexpected changes. In deployment, the expected digest must come from a separately trusted release setting; a hash alone does not prove who created the artifact.
 
-## 11. Prediction service and HTTP API
+## 12. Prediction service and HTTP API
 
 ### `src/telecom_churn/predict.py`
 
@@ -387,7 +402,7 @@ These files monitor service behavior and prediction aggregates. They do not comp
 
 This file marks `telecom_churn` as a Python package and defines the package version (`0.1.0`).
 
-## 12. Docker image and local running
+## 13. Docker image and local running
 
 ### `Dockerfile`
 
@@ -414,7 +429,7 @@ docker run --rm -p 8080:8080 -e "MODEL_ARTIFACT_SHA256=$($modelMetadata.artifact
 
 `/health` checks process liveness; `/ready` checks that the model was loaded. `/docs` can send a test prediction. A local Docker image is a rebuildable file on your computer; it is not source code and should not be committed to Git.
 
-## 13. CI and AWS deployment files
+## 14. CI and AWS deployment files
 
 ### `.github/workflows/ci.yml`
 
@@ -452,7 +467,7 @@ This is the ECS Fargate task template. It defines the container, port 8080, prod
 
 This script writes a tiny deterministic synthetic dataset with the required feature columns and target into `data/raw/churn.csv`. CI uses it so the training command can run without access to the real customer CSV. It is not a realistic training/evaluation dataset.
 
-## 14. Tests and how to read them
+## 15. Tests and how to read them
 
 The `tests/` directory contains pytest checks organized by behavior:
 
@@ -467,7 +482,7 @@ The `tests/` directory contains pytest checks organized by behavior:
 
 Tests use temporary files or synthetic data so real customer data does not need to be in Git.
 
-## 15. Full training sequence, in simple language
+## 16. Full training sequence, in simple language
 
 1. You choose a config profile using `TELECOM_CHURN_CONFIG`.
 2. `train.py` asks `data.py` to read the CSV.
@@ -482,7 +497,7 @@ Tests use temporary files or synthetic data so real customer data does not need 
 11. The API loads the artifact once at startup. Each `/predict` request is validated, scored, and returned with model metadata.
 12. Docker packages the API and model. CI checks the code and container. The separate CD workflow can deploy only after AWS prerequisites are configured.
 
-## 16. What is implemented and what is not
+## 17. What is implemented and what is not
 
 **Implemented in this repository:** local training; five model algorithms and ten candidate variants; data/schema checks; calibration and threshold selection; holdout evaluation and release gates; MLflow local/remote tracking configuration; safe model artifact save/load; FastAPI; non-root Docker image; CI; and a conditional AWS ECR/ECS deployment workflow.
 
@@ -492,7 +507,7 @@ The current holdout has been inspected during development. Its metrics are usefu
 
 These gaps do not make the local project useless. They tell a reviewer exactly which parts are working code and which are deployment plans that need an organization's real infrastructure and policies.
 
-## 17. A few commands to remember
+## 18. A few commands to remember
 
 ```powershell
 # Select local configuration

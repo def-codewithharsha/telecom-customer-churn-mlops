@@ -1,0 +1,59 @@
+schema: '2.0'
+stages:
+  train:
+    cmd: python scripts/run_dvc_training.py
+    deps:
+    - path: configs/dev.yaml
+      hash: md5
+      md5: 6fe188b587feb1bb9c1320592be44271
+      size: 738
+    - path: data/raw/churn.csv
+      hash: md5
+      md5: e0e54f420ea6ef16f2ca54d3913625be
+      size: 900017
+    - path: pyproject.toml
+      hash: md5
+      md5: 17794e985b118514aa3b58aa3de1e310
+      size: 668
+    - path: requirements-training.txt
+      hash: md5
+      md5: 27c9f25232436551dd347bc9a2de695a
+      size: 35
+    - path: requirements.txt
+      hash: md5
+      md5: c0e5429a23a2d7512f7fdfe67c7d5254
+      size: 197
+    - path: scripts/run_dvc_training.py
+      hash: md5
+      md5: 915666b233bb54678511f517fcdfcdf8
+      size: 346
+    - path: src/telecom_churn
+      hash: md5
+      md5: a6cff396dd4f7b2f115608eec0224da9.dir
+      size: 247472
+      nfiles: 45
+    outs:
+    - path: models/churn_model.json
+      hash: md5
+      md5: 3614d118f9700e421cbec3e1be0cba2c
+      size: 12029
+    - path: models/churn_model.skops
+      hash: md5
+      md5: cd0f59235027e9a0db54e4e90b9f7c88
+      size: 458170
+  report:
+    cmd: python scripts/export_dvc_metrics.py
+    deps:
+    - path: models/churn_model.json
+      hash: md5
+      md5: 3614d118f9700e421cbec3e1be0cba2c
+      size: 12029
+    - path: scripts/export_dvc_metrics.py
+      hash: md5
+      md5: b750fbb69e24a9f91755dc712d2a702e
+      size: 1650
+    outs:
+    - path: reports/churn_metrics.json
+      hash: md5
+      md5: 20bf1c7b73557e4c8e9220e93b34a62b
+      size: 254

@@ -1,0 +1,8 @@
+{
+  "cv_average_precision": 0.6664824399477476,
+  "holdout_average_precision": 0.658629002858667,
+  "holdout_roc_auc": 0.8419553592187864,
+  "holdout_f1": 0.6,
+  "holdout_f_beta": 0.7391500904159132,
+  "decision_threshold": 0.14693222803677242
+}

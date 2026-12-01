@@ -1,8 +1,8 @@
 # Telecom Customer Churn MLOps
 
-A portfolio MLOps project for training and serving a telecom customer churn classifier. It includes data validation, feature engineering, model comparison and evaluation, MLflow tracking, a FastAPI prediction API, Docker packaging, GitHub Actions CI, and a gated AWS ECS deployment workflow.
+A portfolio MLOps project for training and serving a telecom customer churn classifier. It includes DVC data and pipeline versioning, data validation, feature engineering, model comparison and evaluation, MLflow tracking, a FastAPI prediction API, Docker packaging, GitHub Actions CI, and a gated AWS ECS deployment workflow.
 
-> **Status:** Production-oriented learning project, not a live customer service. The deployment workflow is present, but AWS infrastructure and deployment settings are not provisioned here. The trained model is generated locally and is not committed. See [Current scope and production gaps](#current-scope-and-production-gaps).
+> **Status:** Production-oriented learning project, not a live customer service. DVC tracks local data/model versions and a reproducible training pipeline, but its shared S3 remote is not configured. The AWS deployment workflow is present, but AWS infrastructure and deployment settings are not provisioned here. See [Current scope and production gaps](#current-scope-and-production-gaps).
 
 New to the codebase? Start with the [beginner's step-by-step project guide](PROJECT_BUILD_GUIDE.md).
 
@@ -10,12 +10,15 @@ New to the codebase? Start with the [beginner's step-by-step project guide](PROJ
 
 ```text
 configs/                     Local and container configuration profiles
-data/raw/                    Local training CSV (ignored by Git)
-models/                      Generated model and metadata (ignored by Git)
+data/raw/                    Local training CSV; DVC pointer is committed
+models/                      Generated model and metadata in DVC cache
+reports/                     Compact metrics JSON, tracked by Git
+dvc.yaml / dvc.lock          Reproducible training and metrics stages
+.dvc/                        DVC project config and local cache settings
 src/telecom_churn/           Application, training, features, evaluation, API and metrics
 tests/                       Unit and API tests
 observability/               Prometheus config/alerts and Grafana dashboard provisioning
-scripts/create_ci_dataset.py Synthetic data for CI smoke training
+scripts/                     CI data, DVC runner, and DVC metric export
 .github/workflows/ci.yml     Lint, tests, training, and Docker smoke checks
 .github/workflows/deploy.yml Gated OIDC-based ECR and ECS deployment
 ecs/task-definition.json     ECS Fargate task definition template
@@ -41,11 +44,11 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
-The `dev` extra installs the runtime/model backends, MLflow, pytest, and Ruff. The API/runtime dependencies and supported inference model libraries are in `requirements.txt`; `requirements-training.txt` adds MLflow for training and experiment tracking.
+The `dev` extra installs the runtime/model backends, MLflow, DVC with S3 support, pytest, and Ruff. The API/runtime dependencies and supported inference model libraries are in `requirements.txt`; `requirements-training.txt` adds MLflow for training and experiment tracking.
 
 ## Prepare data and train
 
-Place the full training CSV at `data/raw/churn.csv`, or change `data.raw_path` in `configs/dev.yaml`. The target column is `Churn`. Input feature names and values must match the contract in `src/telecom_churn/schema.py`. A recognized customer ID column is removed before fitting; IDs are not model features. The loader checks required columns, duplicate column names, and missing target values. Raw data is ignored by Git, so do not expect it to appear in a clone.
+The full training CSV is stored locally at `data/raw/churn.csv`; DVC tracks a small pointer file (`data/raw/churn.csv.dvc`) in Git while keeping the CSV itself out of Git. The target column is `Churn`. Input feature names and values must match the contract in `src/telecom_churn/schema.py`. A recognized customer ID column is removed before fitting; IDs are not model features. The loader checks required columns, duplicate column names, and missing target values. A fresh clone needs the DVC remote configured and `dvc pull` run to download the real CSV; that remote is not configured until an S3 bucket is selected.
 
 Run training from the project root:
 
@@ -76,7 +79,24 @@ $env:MLFLOW_TRACKING_URI = "http://localhost:5000"
 python -m telecom_churn.train
 ```
 
-The dataset, model bundle, MLflow database, and artifacts are ignored by Git. Back them up or use durable shared storage if you need to retain them.
+The CSV and model binaries are ignored directly by Git and tracked by DVC. Git tracks DVC pointer/lock files and the compact metrics report. MLflow's local database and artifacts remain ignored. Until a remote is configured, DVC's data and model cache only exists on this machine.
+
+## Reproduce training with DVC
+
+`dvc.yaml` defines two linked stages. The `train` stage depends on the tracked dataset, development config, requirements, and training source code; it saves the model bundle into DVC's local cache. The `report` stage exports a small set of numeric evaluation metrics to `reports/churn_metrics.json`, which DVC can compare across Git revisions.
+
+Run the whole pipeline from the project root:
+
+```powershell
+dvc repro
+dvc status
+dvc metrics show
+dvc dag
+```
+
+The first `dvc repro` runs training and creates `dvc.lock`. If inputs have not changed, later runs reuse the recorded outputs instead of retraining. To train directly without DVC, continue using `python -m telecom_churn.train`.
+
+The raw CSV and trained models are stored in the local DVC cache until a remote is configured. Before sharing these versions or expecting a fresh clone to restore them, create an S3 bucket and configure a remote with `dvc remote add -d storage s3://your-bucket-name/telecom-churn/dvc`, then upload with `dvc push`. Authenticate with an AWS profile/role; do not store AWS keys in Git. DVC's [official S3 remote guide](https://dvc.org/doc/user-guide/data-management/remote-storage/amazon-s3) documents the setup and required permissions.
 
 ## Run the prediction API
 
@@ -207,6 +227,7 @@ Implemented in the repository:
 - Six-model-variant cross-validation comparison, including a service-count feature experiment and one-standard-error parsimony rule
 - Training-only sigmoid calibration and F2 threshold selection, followed by holdout evaluation and quality gates
 - Local MLflow experiment tracking and safe `skops` model artifacts with metadata and integrity digests
+- DVC tracking for the local training CSV, reproducible model training, and comparable metrics
 - FastAPI prediction, liveness, and readiness routes
 - Prometheus API metrics, starter alert rules, and a provisioned local Grafana dashboard
 - Non-root Docker image, CI checks, and a gated ECR/ECS CD workflow template
@@ -214,6 +235,7 @@ Implemented in the repository:
 Still needed before a real production service:
 
 - Provisioned AWS resources, an OIDC deployment role, and active deployment variables/secrets
+- A shared DVC S3 remote so other workspaces can pull the tracked dataset and model cache
 - A real-data training/release pipeline that publishes an approved immutable model artifact to S3
 - Shared, durable MLflow tracking/artifact storage and governed model registry/approval
 - Governed model approval and automated promotion between environments

@@ -1,4 +1,5 @@
 .git
+.dvc/
 .venv
 .conda
 __pycache__
@@ -6,6 +7,10 @@ __pycache__
 .env
 .env.*
 data/
+reports/
+*.dvc
+dvc.yaml
+dvc.lock
 notebooks/
 tests/
 testexp.ipynb
