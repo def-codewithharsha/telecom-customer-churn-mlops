@@ -11,6 +11,7 @@ __pycache__/
 .env.*
 !.env.example
 !.env.observability.example
+.metrics-token
 
 # Local datasets and generated models
 data/raw/*

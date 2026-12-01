@@ -67,7 +67,16 @@ app.mount("/metrics", make_asgi_app())
 async def observe_http_requests(request: Request, call_next):
     """Record request duration and outcome using bounded route labels."""
     if request.url.path == "/metrics" or request.url.path.startswith("/metrics/"):
-        metrics_token = os.environ.get("PROMETHEUS_METRICS_TOKEN")
+        token_path = Path(
+            os.environ.get(
+                "PROMETHEUS_METRICS_TOKEN_FILE",
+                "/run/secrets/prometheus_metrics_token",
+            )
+        )
+        try:
+            metrics_token = token_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            metrics_token = ""
         authorization = request.headers.get("authorization", "")
         supplied_token = authorization.removeprefix("Bearer ")
         if not metrics_token:

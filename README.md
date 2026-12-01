@@ -144,19 +144,23 @@ Check `http://localhost:8080/health` or open `http://localhost:8080/docs`. The d
 
 The API exports request counts, request latency, in-flight requests, loaded model identity, prediction counts, and a bucketed prediction-probability distribution. It does not export customer IDs or raw feature values. The `/metrics` endpoint requires a bearer token. Prometheus scrapes the API every 15 seconds, evaluates starter alerts for an unavailable target, sustained 5xx responses, and high prediction latency, and retains local metrics for 15 days. Grafana provisions a dashboard and Prometheus datasource on startup.
 
-First train a model and build the API image as described above. Copy the local Grafana credential template, then edit it to use a strong password:
+First train a model and build the API image as described above. Copy the local Grafana credential template and the metrics-token file, then edit the Grafana file to use a strong password:
 
 ```powershell
 Copy-Item .env.observability.example .env.observability
+Copy-Item .metrics-token.example .metrics-token
 notepad .env.observability
 docker compose --env-file .env.observability -f compose.observability.yaml up --build -d
 ```
 
-Replace the sample Grafana password and metrics token. Make the metrics token at least 32 random characters; PowerShell can generate one with:
+Replace the sample Grafana password. Replace the contents of `.metrics-token` with at least 32 random characters; PowerShell can generate and save one with:
 
 ```powershell
- [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
+$metricsToken = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
+Set-Content -Path .metrics-token -Value $metricsToken -NoNewline -Encoding ascii
 ```
+
+The API and Prometheus read this same token from a Docker secret file. Keep `.metrics-token` private; Git ignores it.
 
 Open `http://localhost:3000` and sign in with the username and password in `.env.observability`. The API remains at `http://localhost:8080`, Prometheus at `http://localhost:9090`, and Grafana at `http://localhost:3000`. The Compose file binds all three ports to localhost. Stop the stack with:
 

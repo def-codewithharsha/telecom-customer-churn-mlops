@@ -14,6 +14,6 @@ scrape_configs:
     metrics_path: /metrics
     authorization:
       type: Bearer
-      credentials: $PROMETHEUS_METRICS_TOKEN
+      credentials_file: /run/secrets/prometheus_metrics_token
     static_configs:
       - targets: [api:8080]
