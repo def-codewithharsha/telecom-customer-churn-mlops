@@ -12,13 +12,15 @@ New to the codebase? Start with the [beginner's step-by-step project guide](PROJ
 configs/                     Local and container configuration profiles
 data/raw/                    Local training CSV (ignored by Git)
 models/                      Generated model and metadata (ignored by Git)
-src/telecom_churn/           Application, training, features, evaluation, API
+src/telecom_churn/           Application, training, features, evaluation, API and metrics
 tests/                       Unit and API tests
+observability/               Prometheus config/alerts and Grafana dashboard provisioning
 scripts/create_ci_dataset.py Synthetic data for CI smoke training
 .github/workflows/ci.yml     Lint, tests, training, and Docker smoke checks
 .github/workflows/deploy.yml Gated OIDC-based ECR and ECS deployment
 ecs/task-definition.json     ECS Fargate task definition template
 Dockerfile                   API container definition
+compose.observability.yaml   Local API + Prometheus + Grafana stack
 PROJECT_BUILD_GUIDE.md       Beginner-friendly project walkthrough
 ```
 
@@ -91,6 +93,7 @@ The API provides:
 - `GET /health` — process liveness
 - `GET /ready` — readiness check for a loaded model
 - `POST /predict` — one customer prediction
+- `GET /metrics` — Prometheus metrics for request traffic, errors, latency, and aggregate prediction outcomes
 - `/docs` — interactive OpenAPI documentation
 
 Example PowerShell request (replace values as needed):
@@ -137,6 +140,32 @@ docker run --rm -p 8080:8080 -e "MODEL_ARTIFACT_SHA256=$($modelMetadata.artifact
 
 Check `http://localhost:8080/health` or open `http://localhost:8080/docs`. The digest is included in the metadata and training logs. In production, inject `MODEL_ARTIFACT_SHA256` from a trusted release record or deployment configuration; do not calculate the expected value from the same artifact at container startup. This local example is for development only.
 
+### Local Prometheus and Grafana observability
+
+The API exports request counts, request latency, in-flight requests, loaded model identity, prediction counts, and a bucketed prediction-probability distribution. It does not export customer IDs or raw feature values. The `/metrics` endpoint requires a bearer token. Prometheus scrapes the API every 15 seconds, evaluates starter alerts for an unavailable target, sustained 5xx responses, and high prediction latency, and retains local metrics for 15 days. Grafana provisions a dashboard and Prometheus datasource on startup.
+
+First train a model and build the API image as described above. Copy the local Grafana credential template, then edit it to use a strong password:
+
+```powershell
+Copy-Item .env.observability.example .env.observability
+notepad .env.observability
+docker compose --env-file .env.observability -f compose.observability.yaml up --build -d
+```
+
+Replace the sample Grafana password and metrics token. Make the metrics token at least 32 random characters; PowerShell can generate one with:
+
+```powershell
+ [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
+```
+
+Open `http://localhost:3000` and sign in with the username and password in `.env.observability`. The API remains at `http://localhost:8080`, Prometheus at `http://localhost:9090`, and Grafana at `http://localhost:3000`. The Compose file binds all three ports to localhost. Stop the stack with:
+
+```powershell
+docker compose --env-file .env.observability -f compose.observability.yaml down
+```
+
+`down -v` also deletes the local Prometheus and Grafana history. Prometheus alerts are visible in its UI, but no Alertmanager receiver is configured, so they do not send Slack or other notifications. These metrics are operational observability; they do not compare incoming data with a training baseline or detect statistical/data drift. The probability histogram is aggregate but can still reveal population-level behavior, so use access controls and retention limits before exposing monitoring outside a development machine. Thresholds in the included alerts are starter examples and need service-specific SLOs before production use. For AWS, keep metrics traffic private and inject the same token through a secrets manager; this local Compose setup does not deploy or secure AWS monitoring resources.
+
 ## CI and continuous deployment
 
 The CI workflow runs on pull requests and pushes to `main`. It checks style and syntax, runs the tests, creates a synthetic dataset, runs a training smoke check, then builds and starts a container to check the health endpoints. This smoke image is not published and its synthetic model is never deployed.
@@ -175,6 +204,7 @@ Implemented in the repository:
 - Training-only sigmoid calibration and F2 threshold selection, followed by holdout evaluation and quality gates
 - Local MLflow experiment tracking and safe `skops` model artifacts with metadata and integrity digests
 - FastAPI prediction, liveness, and readiness routes
+- Prometheus API metrics, starter alert rules, and a provisioned local Grafana dashboard
 - Non-root Docker image, CI checks, and a gated ECR/ECS CD workflow template
 
 Still needed before a real production service:
@@ -185,7 +215,7 @@ Still needed before a real production service:
 - Governed model approval and automated promotion between environments
 - Business-approved model-quality thresholds and a business-selected classification threshold
 - Subgroup performance review and confidence intervals for evaluation metrics
-- Production monitoring for latency, errors, traffic, data quality, and model performance
+- Production deployment and secrets management for the monitoring stack, data-quality/drift monitoring against a versioned baseline, and alert delivery (for example, Slack)
 - An explicit API access-control design, rate limits, and deployment security controls
 - Rollback, incident runbooks, and scheduled/event-driven retraining
 - Load, security, and broader end-to-end integration tests beyond the current CI smoke checks

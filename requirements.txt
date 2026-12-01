@@ -6,6 +6,7 @@ PyYAML==6.0.3
 pydantic==2.14.2
 fastapi==0.162.0
 uvicorn==0.54.0
+prometheus-client==0.26.0
 skops==0.16.0
 catboost==1.2.10
 xgboost==3.2.0

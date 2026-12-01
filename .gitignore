@@ -10,6 +10,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+!.env.observability.example
 
 # Local datasets and generated models
 data/raw/*
